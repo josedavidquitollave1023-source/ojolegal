@@ -19,9 +19,21 @@ import {
 
 type NivelRiesgo = 'ALTO' | 'MEDIO' | 'BAJO';
 
+type TipoConsulta =
+  | 'RESUMEN'
+  | 'RIESGOS'
+  | 'PAGOS'
+  | 'INCUMPLIMIENTO'
+  | 'CANCELACION'
+  | 'REVISION'
+  | 'CONSULTA_ESPECIFICA';
+
 interface AnalisisContrato {
+  tipo_consulta: TipoConsulta;
   nivel_riesgo: NivelRiesgo;
   titulo_alerta: string;
+  fragmento_documento: string;
+  explicacion_riesgo: string;
   respuesta_voz: string;
   trampas_detectadas: string[];
   consejo_practico: string;
@@ -52,21 +64,44 @@ interface SpeechRecognitionInstanceLike {
 }
 
 interface SpeechRecognitionConstructorLike {
-  new (): SpeechRecognitionInstanceLike;
+  new(): SpeechRecognitionInstanceLike;
 }
 
+// Encabezados adaptados a la intención de la consulta.
+const ENCABEZADOS_CONSULTA: Record<TipoConsulta, string> = {
+  RESUMEN: 'Resumen del documento',
+  RIESGOS: 'Posibles riesgos identificados',
+  PAGOS: 'Detalle de pagos y cobros',
+  INCUMPLIMIENTO: 'Consecuencias del incumplimiento',
+  CANCELACION: 'Condiciones de cancelación',
+  REVISION: 'Aspectos que debes revisar',
+  CONSULTA_ESPECIFICA: 'Información solicitada',
+};
+
+// Datos de ejemplo para Demo Rápida.
 const DEMO_RAPIDA_DATA: AnalisisContrato = {
+  tipo_consulta: 'RIESGOS',
   nivel_riesgo: 'ALTO',
+
   titulo_alerta: 'Renovación automática y penalidad alta',
+
+  fragmento_documento:
+    'El contrato se renovará automáticamente por un periodo adicional de doce meses, salvo aviso escrito con sesenta días de anticipación.',
+
+  explicacion_riesgo:
+    'La renovación automática puede obligar al inquilino a continuar con el contrato durante otro año si no comunica su decisión dentro del plazo establecido.',
+
   respuesta_voz:
-    'Atención: el contrato se renueva solo por doce meses y cobra treinta por ciento de multa si sales antes.',
+    'Atención: el contrato se renueva automáticamente por doce meses y establece una multa del treinta por ciento si terminas antes.',
+
   trampas_detectadas: [
     'Renovación automática por 1 año si no avisas 60 días antes.',
-    'Comisión oculta por mantenimiento mensual no detallada.',
+    'Comisión por mantenimiento mensual no detallada.',
     'Penalidad del 30% sobre el saldo restante por terminación anticipada.',
   ],
+
   consejo_practico:
-    'Pide eliminar la renovación automática y exige el desglose exacto de cargos antes de firmar.',
+    'Solicita eliminar la renovación automática y exige el desglose de todos los cargos antes de firmar.',
 };
 
 const TAMANO_MAXIMO_IMAGEN = 5 * 1024 * 1024;
@@ -339,6 +374,7 @@ export default function HomePage() {
         );
       }
 
+      // Normalizar el nivel de riesgo.
       const riesgoRaw = String(
         data?.nivel_riesgo || 'MEDIO'
       ).toUpperCase();
@@ -348,17 +384,50 @@ export default function HomePage() {
           ? riesgoRaw
           : 'MEDIO';
 
+      // Comprobar y normalizar el tipo de consulta.
+      const tipoRaw = String(
+        data?.tipo_consulta || 'CONSULTA_ESPECIFICA'
+      ).toUpperCase();
+
+      const tiposPermitidos: TipoConsulta[] = [
+        'RESUMEN',
+        'RIESGOS',
+        'PAGOS',
+        'INCUMPLIMIENTO',
+        'CANCELACION',
+        'REVISION',
+        'CONSULTA_ESPECIFICA',
+      ];
+
+      const tipoNormalizado: TipoConsulta =
+        tiposPermitidos.includes(tipoRaw as TipoConsulta)
+          ? (tipoRaw as TipoConsulta)
+          : 'CONSULTA_ESPECIFICA';
+
+      // Construir el resultado recibido del backend.
       const parsed: AnalisisContrato = {
+        tipo_consulta: tipoNormalizado,
+
         nivel_riesgo: nivelNormalizado,
 
         titulo_alerta: String(
-          data?.titulo_alerta || 'Revisión de cláusulas'
+          data?.titulo_alerta || 'Revisión del documento'
+        ),
+
+        fragmento_documento: String(
+          data?.fragmento_documento ||
+          'No se identificó un fragmento textual específico.'
+        ),
+
+        explicacion_riesgo: String(
+          data?.explicacion_riesgo ||
+          'No se recibió una explicación específica del documento.'
         ),
 
         respuesta_voz: String(
           data?.respuesta_voz ||
-            data?.titulo_alerta ||
-            'Revisa los puntos detectados antes de firmar.'
+          data?.titulo_alerta ||
+          'Revisa los puntos detectados antes de firmar.'
         ),
 
         trampas_detectadas: Array.isArray(
@@ -369,7 +438,7 @@ export default function HomePage() {
 
         consejo_practico: String(
           data?.consejo_practico ||
-            'Verifica cada monto y plazo por escrito.'
+          'Verifica cada monto y plazo por escrito.'
         ),
       };
 
@@ -510,7 +579,7 @@ export default function HomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Configuración visual del semáforo de riesgo.
+  // Configuración visual del semáforo.
   const semaforo =
     resultado?.nivel_riesgo === 'ALTO'
       ? {
@@ -522,22 +591,22 @@ export default function HomePage() {
           ),
         }
       : resultado?.nivel_riesgo === 'BAJO'
-      ? {
-          badge: 'bg-emerald-600 text-white',
-          card: 'bg-emerald-950/70 border-emerald-500 text-emerald-100',
-          label: 'SEMÁFORO VERDE · RIESGO BAJO',
-          icon: (
-            <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
-          ),
-        }
-      : {
-          badge: 'bg-amber-500 text-zinc-950',
-          card: 'bg-amber-950/70 border-amber-400 text-amber-100',
-          label: 'SEMÁFORO AMARILLO · RIESGO MEDIO',
-          icon: (
-            <AlertTriangle className="w-6 h-6 text-amber-300 shrink-0" />
-          ),
-        };
+        ? {
+            badge: 'bg-emerald-600 text-white',
+            card: 'bg-emerald-950/70 border-emerald-500 text-emerald-100',
+            label: 'SEMÁFORO VERDE · RIESGO BAJO',
+            icon: (
+              <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+            ),
+          }
+        : {
+            badge: 'bg-amber-500 text-zinc-950',
+            card: 'bg-amber-950/70 border-amber-400 text-amber-100',
+            label: 'SEMÁFORO AMARILLO · RIESGO MEDIO',
+            icon: (
+              <AlertTriangle className="w-6 h-6 text-amber-300 shrink-0" />
+            ),
+          };
 
   return (
     <main className="min-h-screen bg-black text-white flex flex-col max-w-md mx-auto px-4 py-3 gap-4">
@@ -747,12 +816,35 @@ export default function HomePage() {
             </h2>
           </div>
 
-          {/* TRAMPAS DETECTADAS */}
+          {/* EVIDENCIA Y EXPLICACIÓN ADAPTADA */}
+          <div className="bg-black/30 rounded-xl p-3">
+
+            <p className="text-xs font-bold uppercase tracking-wide opacity-90 mb-2">
+              Evidencia del documento
+            </p>
+
+            <div className="border-l-4 border-amber-400 pl-3 py-1">
+              <p className="text-sm italic leading-relaxed">
+                "{resultado.fragmento_documento}"
+              </p>
+            </div>
+
+            <p className="text-xs font-bold uppercase tracking-wide opacity-90 mt-4 mb-1">
+              {ENCABEZADOS_CONSULTA[resultado.tipo_consulta]}
+            </p>
+
+            <p className="text-sm leading-relaxed">
+              {resultado.explicacion_riesgo}
+            </p>
+
+          </div>
+
+          {/* CONDICIONES QUE MERECEN ATENCIÓN */}
           {resultado.trampas_detectadas.length > 0 && (
             <div className="bg-black/30 rounded-xl p-3">
 
               <p className="text-xs font-bold uppercase tracking-wide opacity-90 mb-1.5">
-                Trampas detectadas
+                Condiciones que merecen atención
               </p>
 
               <ul className="list-disc list-inside text-sm space-y-1">
