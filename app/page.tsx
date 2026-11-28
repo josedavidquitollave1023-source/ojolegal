@@ -1,69 +1,520 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  AlertTriangle,
+  CheckCircle2,
+  AlertCircle,
+  Zap,
+} from 'lucide-react';
+
+type NivelRiesgo = 'ALTO' | 'MEDIO' | 'BAJO';
+
+interface AnalisisContrato {
+  nivel_riesgo: NivelRiesgo;
+  titulo_alerta: string;
+  respuesta_voz: string;
+  trampas_detectadas: string[];
+  consejo_practico: string;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+  isFinal: boolean;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstanceLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface SpeechRecognitionConstructorLike {
+  new (): SpeechRecognitionInstanceLike;
+}
+
+const DEMO_RAPIDA_DATA: AnalisisContrato = {
+  nivel_riesgo: 'ALTO',
+  titulo_alerta: 'Renovación automática y penalidad alta',
+  respuesta_voz:
+    'Atención: el contrato se renueva solo por doce meses y cobra treinta por ciento de multa si sales antes.',
+  trampas_detectadas: [
+    'Renovación automática por 1 año si no avisas 60 días antes.',
+    'Comisión oculta por mantenimiento mensual no detallada.',
+    'Penalidad del 30% sobre el saldo restante por terminación anticipada.',
+  ],
+  consejo_practico:
+    'Pide eliminar la renovación automática y exige el desglose exacto de cargos antes de firmar.',
+};
+
+export default function HomePage() {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
+  const questionRef = useRef<string>('');
+
+  const [camaraLista, setCamaraLista] = useState<boolean>(false);
+  const [errorCamara, setErrorCamara] = useState<string>('');
+  const [fotoBase64, setFotoBase64] = useState<string | null>(null);
+
+  const [pregunta, setPregunta] = useState<string>('');
+  const [grabando, setGrabando] = useState<boolean>(false);
+  const [errorVoz, setErrorVoz] = useState<string>('');
+
+  const [cargando, setCargando] = useState<boolean>(false);
+  const [errorApi, setErrorApi] = useState<string>('');
+  const [resultado, setResultado] = useState<AnalisisContrato | null>(null);
+  const [hablando, setHablando] = useState<boolean>(false);
+
+  useEffect(() => {
+    questionRef.current = pregunta;
+  }, [pregunta]);
+
+  const detenerVoz = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setHablando(false);
+  };
+
+  const leerEnVozAlta = (texto: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const limpio = texto.trim();
+    if (!limpio) return;
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(limpio);
+    utterance.lang = 'es-BO';
+    utterance.rate = 1.02;
+    utterance.onstart = () => setHablando(true);
+    utterance.onend = () => setHablando(false);
+    utterance.onerror = () => setHablando(false);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const iniciarCamara = async () => {
+    setErrorCamara('');
+    setErrorApi('');
+    setFotoBase64(null);
+    setResultado(null);
+    detenerVoz();
+
+    try {
+      if (videoRef.current?.srcObject) {
+        const tracks = (videoRef.current.srcObject as MediaStream).getTracks();
+        tracks.forEach((track) => track.stop());
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+        setCamaraLista(true);
+      }
+    } catch {
+      setErrorCamara(
+        'Activa los permisos de cámara o usa HTTPS en el celular. También puedes usar "Demo Rápida".'
+      );
+      setCamaraLista(false);
+    }
+  };
+
+  const capturarFotograma800 = (): string | null => {
+    if (fotoBase64) return fotoBase64;
+
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return null;
+
+    const anchoOrig = video.videoWidth || 800;
+    const altoOrig = video.videoHeight || 600;
+    const maxAncho = Math.min(800, anchoOrig);
+    const altoCalculado = Math.round((altoOrig / anchoOrig) * maxAncho);
+
+    canvas.width = maxAncho;
+    canvas.height = altoCalculado;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
+    setFotoBase64(dataUrl);
+    return dataUrl;
+  };
+
+  const analizarContrato = async (preguntaOverride?: string) => {
+    const imagenParaEnviar = capturarFotograma800();
+    if (!imagenParaEnviar) {
+      setErrorApi(
+        'No hay fotograma disponible. Permite la cámara o usa "Demo Rápida".'
+      );
+      return;
+    }
+
+    const textoPregunta =
+      (preguntaOverride ?? questionRef.current).trim() ||
+      'Revisa este contrato o recibo y avísame sobre cláusulas abusivas o cobros ocultos.';
+
+    setCargando(true);
+    setErrorApi('');
+    detenerVoz();
+
+    try {
+      const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image: imagenParaEnviar,
+          question: textoPregunta,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Error al analizar el documento.');
+      }
+
+      const riesgoRaw = String(data?.nivel_riesgo || 'MEDIO').toUpperCase();
+      const nivelNormalizado: NivelRiesgo =
+        riesgoRaw === 'ALTO' || riesgoRaw === 'BAJO' ? riesgoRaw : 'MEDIO';
+
+      const parsed: AnalisisContrato = {
+        nivel_riesgo: nivelNormalizado,
+        titulo_alerta: String(data?.titulo_alerta || 'Revisión de cláusulas'),
+        respuesta_voz: String(
+          data?.respuesta_voz ||
+            data?.titulo_alerta ||
+            'Revisa los puntos detectados antes de firmar.'
+        ),
+        trampas_detectadas: Array.isArray(data?.trampas_detectadas)
+          ? data.trampas_detectadas.map(String)
+          : [],
+        consejo_practico: String(
+          data?.consejo_practico || 'Verifica cada monto y plazo por escrito.'
+        ),
+      };
+
+      setResultado(parsed);
+      leerEnVozAlta(parsed.respuesta_voz);
+    } catch (err) {
+      setErrorApi(
+        err instanceof Error
+          ? err.message
+          : 'Falló la conexión con el servidor. Usa "Demo Rápida" si estás en vivo.'
+      );
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const alternarMicrofono = () => {
+    setErrorVoz('');
+
+    if (grabando && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setGrabando(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionConstructorLike;
+      webkitSpeechRecognition?: SpeechRecognitionConstructorLike;
+    };
+
+    const RecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!RecognitionCtor) {
+      setErrorVoz(
+        'Voz no disponible en este navegador. Escribe tu pregunta y pulsa "Analizar ahora".'
+      );
+      return;
+    }
+
+    const recognition = new RecognitionCtor();
+    recognition.lang = 'es-BO';
+    recognition.continuous = false;
+    recognition.interimResults = true;
+
+    let ultimaTranscripcion = questionRef.current;
+
+    recognition.onresult = (event: SpeechRecognitionEventLike) => {
+      let texto = '';
+      for (let i = 0; i < event.results.length; i++) {
+        texto += event.results[i][0].transcript;
+      }
+      ultimaTranscripcion = texto;
+      setPregunta(texto);
+    };
+
+    recognition.onerror = () => {
+      setErrorVoz('Error con el micrófono. Intenta de nuevo o escribe tu duda.');
+      setGrabando(false);
+    };
+
+    recognition.onend = () => {
+      setGrabando(false);
+      if (ultimaTranscripcion.trim()) {
+        void analizarContrato(ultimaTranscripcion.trim());
+      }
+    };
+
+    recognitionRef.current = recognition;
+    setGrabando(true);
+    recognition.start();
+  };
+
+  const activarDemoRapida = () => {
+    setErrorApi('');
+    setErrorCamara('');
+    setPregunta('¿Tiene cobros ocultos o cláusulas abusivas?');
+    setResultado(DEMO_RAPIDA_DATA);
+    leerEnVozAlta(DEMO_RAPIDA_DATA.respuesta_voz);
+  };
+
+  useEffect(() => {
+    iniciarCamara();
+    return () => {
+      if (videoRef.current?.srcObject) {
+        const tracks = (videoRef.current.srcObject as MediaStream).getTracks();
+        tracks.forEach((track) => track.stop());
+      }
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const semaforo =
+    resultado?.nivel_riesgo === 'ALTO'
+      ? {
+          badge: 'bg-red-600 text-white',
+          card: 'bg-red-950/70 border-red-500 text-red-100',
+          label: 'SEMÁFORO ROJO · RIESGO ALTO',
+          icon: <AlertCircle className="w-6 h-6 text-red-400 shrink-0" />,
+        }
+      : resultado?.nivel_riesgo === 'BAJO'
+      ? {
+          badge: 'bg-emerald-600 text-white',
+          card: 'bg-emerald-950/70 border-emerald-500 text-emerald-100',
+          label: 'SEMÁFORO VERDE · RIESGO BAJO',
+          icon: <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />,
+        }
+      : {
+          badge: 'bg-amber-500 text-zinc-950',
+          card: 'bg-amber-950/70 border-amber-400 text-amber-100',
+          label: 'SEMÁFORO AMARILLO · RIESGO MEDIO',
+          icon: <AlertTriangle className="w-6 h-6 text-amber-300 shrink-0" />,
+        };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <main className="min-h-screen bg-black text-white flex flex-col max-w-md mx-auto px-4 py-3 gap-4">
+      <header className="flex items-center justify-between border-b border-zinc-800 pb-3">
+        <div className="flex items-center gap-2">
+          <Sparkles className="w-5 h-5 text-amber-400" />
+          <h1 className="text-lg font-extrabold tracking-tight">OjoLegal</h1>
+        </div>
+
+        <button
+          type="button"
+          onClick={activarDemoRapida}
+          className="flex items-center gap-1 text-xs font-semibold bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-amber-300 px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+        >
+          <Zap className="w-3.5 h-3.5" />
+          Demo Rápida
+        </button>
+      </header>
+
+      <section className="relative w-full aspect-[3/4] bg-zinc-950 rounded-2xl overflow-hidden border-2 border-zinc-800 flex items-center justify-center">
+        {!fotoBase64 ? (
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className={`w-full h-full object-cover ${
+              camaraLista ? 'block' : 'hidden'
+            }`}
+          />
+        ) : (
+          <img
+            src={fotoBase64}
+            alt="Documento capturado"
+            className="w-full h-full object-contain bg-black"
+          />
+        )}
+
+        <div className="pointer-events-none absolute inset-5 border-2 border-dashed border-amber-400/80 rounded-xl flex flex-col justify-between p-2">
+          <span className="self-start bg-black/75 text-[11px] font-semibold text-amber-300 px-2 py-0.5 rounded">
+            Encuadra el contrato o recibo
+          </span>
+          <span className="self-end bg-black/75 text-[11px] text-zinc-200 px-2 py-0.5 rounded">
+            Cámara trasera
+          </span>
+        </div>
+
+        {!camaraLista && !fotoBase64 && (
+          <div className="px-4 text-center text-xs text-zinc-300 z-10">
+            {errorCamara || 'Iniciando cámara trasera...'}
+          </div>
+        )}
+      </section>
+
+      <canvas ref={canvasRef} className="hidden" />
+
+      <section className="flex flex-col gap-3 bg-zinc-950 border border-zinc-800 rounded-2xl p-3">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={alternarMicrofono}
+            className={`flex-1 flex items-center justify-center gap-2 font-bold py-3.5 px-4 rounded-xl text-sm transition cursor-pointer ${
+              grabando
+                ? 'bg-red-600 text-white animate-pulse'
+                : 'bg-amber-400 hover:bg-amber-300 text-black'
+            }`}
+          >
+            {grabando ? (
+              <>
+                <MicOff className="w-5 h-5" />
+                Detener y analizar
+              </>
+            ) : (
+              <>
+                <Mic className="w-5 h-5" />
+                Hablar pregunta
+              </>
+            )}
+          </button>
+
+          {fotoBase64 && (
+            <button
+              type="button"
+              onClick={iniciarCamara}
+              className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold py-3.5 px-3 rounded-xl transition cursor-pointer"
+              title="Nueva foto"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Foto
+            </button>
+          )}
+        </div>
+
+        <input
+          type="text"
+          value={pregunta}
+          onChange={(e) => setPregunta(e.target.value)}
+          placeholder="Pregunta en vivo o escribe aquí (ej. ¿hay cobros ocultos?)"
+          className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-zinc-400 focus:outline-none focus:border-amber-400"
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+
+        {errorVoz && <p className="text-xs text-amber-300">{errorVoz}</p>}
+
+        <button
+          type="button"
+          onClick={() => void analizarContrato()}
+          disabled={cargando}
+          className="w-full flex items-center justify-center gap-2 bg-white hover:bg-zinc-200 disabled:opacity-50 text-black font-extrabold py-3 rounded-xl text-sm transition cursor-pointer"
+        >
+          <Camera className="w-4 h-4" />
+          {cargando ? 'Analizando con IA...' : 'Analizar ahora'}
+        </button>
+
+        {errorApi && <p className="text-xs text-red-400 font-medium">{errorApi}</p>}
+      </section>
+
+      {resultado && (
+        <section
+          className={`border-2 rounded-2xl p-4 flex flex-col gap-3 ${semaforo.card}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`text-xs font-extrabold px-2.5 py-1 rounded-full ${semaforo.badge}`}
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+              {semaforo.label}
+            </span>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => leerEnVozAlta(resultado.respuesta_voz)}
+                className="flex items-center gap-1 text-xs font-semibold bg-black/40 hover:bg-black/60 text-white px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Repetir
+              </button>
+              <button
+                type="button"
+                onClick={detenerVoz}
+                disabled={!hablando}
+                className="flex items-center gap-1 text-xs font-semibold bg-black/40 hover:bg-black/60 disabled:opacity-40 text-white px-2.5 py-1.5 rounded-lg transition cursor-pointer"
+              >
+                <VolumeX className="w-3.5 h-3.5" />
+                Silenciar
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2">
+            {semaforo.icon}
+            <h2 className="text-base font-bold leading-snug">
+              {resultado.titulo_alerta}
+            </h2>
+          </div>
+
+          {resultado.trampas_detectadas.length > 0 && (
+            <div className="bg-black/30 rounded-xl p-3">
+              <p className="text-xs font-bold uppercase tracking-wide opacity-90 mb-1.5">
+                Trampas detectadas
+              </p>
+              <ul className="list-disc list-inside text-sm space-y-1">
+                {resultado.trampas_detectadas.map((trampa, idx) => (
+                  <li key={idx}>{trampa}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="bg-black/30 rounded-xl p-3">
+            <p className="text-xs font-bold uppercase tracking-wide opacity-90 mb-1">
+              Consejo práctico
+            </p>
+            <p className="text-sm font-medium leading-relaxed">
+              {resultado.consejo_practico}
+            </p>
+          </div>
+        </section>
+      )}
+    </main>
   );
 }
